@@ -18,12 +18,16 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
-    private TextView phoneView, sessionView, totalView, effLabel;
+    private TextView phoneView, healthView, historyView, sessionView, totalView, effLabel;
     private Button startStop;
-    private EditText ratedInput;
+    private EditText ratedInput, designInput;
+    private double currentEstMah = -1, currentHealthPct = -1, currentTempC = 0;
+    private int currentPct = -1;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable refresher = new Runnable() {
         @Override public void run() {
@@ -58,11 +62,69 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         root.addView(label("バッテリー容量メーター", 26, 0xFFF2F5F7));
-        root.addView(label("モバイルバッテリーの実容量を、スマホへの充電量から推定します", 14, 0xFFA8B3BA), block(4));
+        root.addView(label("モバイルバッテリーの実容量と、スマホ本体バッテリーの劣化（健康度）を推定します", 14, 0xFFA8B3BA), block(4));
 
         root.addView(label("スマホ本体バッテリー", 18, 0xFFF2F5F7), block(20));
         phoneView = label("", 15, 0xFFD6DEE4);
         root.addView(phoneView, block(6));
+
+        root.addView(label("バッテリー劣化（健康度）", 18, 0xFFF2F5F7), block(24));
+        healthView = label("", 30, 0xFFF2F5F7);
+        root.addView(healthView, block(6));
+        root.addView(label("スマホの設計容量（定格 mAh）を入力してください。機種のスペック表のバッテリー容量です。", 14, 0xFFA8B3BA), block(10));
+        designInput = new EditText(this);
+        designInput.setInputType(2); // number
+        designInput.setTextColor(0xFFF2F5F7);
+        designInput.setHint("例: 5000");
+        designInput.setHintTextColor(0xFF8A959D);
+        int savedDesign = Store.prefs(this).getInt("design_mah", 0);
+        if (savedDesign > 0) designInput.setText(String.valueOf(savedDesign));
+        root.addView(designInput, block(4));
+        Button saveDesign = new Button(this);
+        saveDesign.setText("設計容量を保存");
+        root.addView(saveDesign, block(6));
+        saveDesign.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    int r = Integer.parseInt(designInput.getText().toString().trim());
+                    if (r <= 0) throw new NumberFormatException();
+                    Store.prefs(MainActivity.this).edit().putInt("design_mah", r).apply();
+                    Toast.makeText(MainActivity.this, "保存しました", Toast.LENGTH_SHORT).show();
+                    refresh();
+                } catch (NumberFormatException e) {
+                    Toast.makeText(MainActivity.this, "設計容量を数字で入力してください", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        Button recordHealth = new Button(this);
+        recordHealth.setText("今の推定を記録");
+        root.addView(recordHealth, block(10));
+        recordHealth.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (currentEstMah <= 0) {
+                    Toast.makeText(MainActivity.this,
+                            "この端末では満充電容量を推定できないため記録できません", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Store.addHealthHistory(MainActivity.this, "スナップショット",
+                        currentEstMah, currentHealthPct, currentTempC, currentPct);
+                Toast.makeText(MainActivity.this, "記録しました", Toast.LENGTH_SHORT).show();
+                refresh();
+            }
+        });
+        root.addView(label("健康度の履歴", 16, 0xFFF2F5F7), block(16));
+        historyView = label("", 14, 0xFFD6DEE4);
+        root.addView(historyView, block(6));
+        Button clearHistory = new Button(this);
+        clearHistory.setText("履歴を全削除");
+        root.addView(clearHistory, block(8));
+        clearHistory.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Store.clearHealthHistory(MainActivity.this);
+                Toast.makeText(MainActivity.this, "履歴を削除しました", Toast.LENGTH_SHORT).show();
+                refresh();
+            }
+        });
 
         root.addView(label("モバイルバッテリー容量測定", 18, 0xFFF2F5F7), block(24));
         sessionView = label("", 15, 0xFFD6DEE4);
@@ -174,30 +236,78 @@ public class MainActivity extends Activity {
             status = sticky.getIntExtra(BatteryManager.EXTRA_STATUS, 0);
             plugged = sticky.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
         }
-        int pct = level >= 0 ? level * 100 / scale : -1;
+        int pct = level >= 0 && scale > 0 ? level * 100 / scale : -1;
         long counter = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
         long current = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+        int cycleCount = -1;
+        if (sticky != null && Build.VERSION.SDK_INT >= 34) {
+            cycleCount = sticky.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1);
+        }
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(Locale.JAPAN, "残量: %s\n", pct >= 0 ? pct + "%" : "取得不可"));
         sb.append(String.format(Locale.JAPAN, "電圧: %.2f V　温度: %.1f ℃\n",
                 voltageMv / 1000.0, temp / 10.0));
         sb.append("状態: ").append(statusText(status, plugged)).append("\n");
+        boolean chargingNow = status == BatteryManager.BATTERY_STATUS_CHARGING;
         if (current != Long.MIN_VALUE && current != 0) {
             sb.append(String.format(Locale.JAPAN, "電流: %.0f mA（符号は端末依存）\n",
                     Math.abs(current) / 1000.0));
+            if (chargingNow && voltageMv > 0) {
+                double watts = Math.abs(current) / 1000000.0 * (voltageMv / 1000.0);
+                sb.append(String.format(Locale.JAPAN, "充電電力: 約 %.1f W\n", watts));
+            } else {
+                sb.append("充電電力: 充電中のみ表示\n");
+            }
         } else {
-            sb.append("電流: 取得不可\n");
+            sb.append("電流: 取得不可\n充電電力: 取得不可\n");
         }
+        sb.append(cycleCount >= 0
+                ? String.format(Locale.JAPAN, "充電サイクル数: %d 回\n", cycleCount)
+                : "充電サイクル数: 取得不可\n");
+        currentPct = pct;
+        currentTempC = temp / 10.0;
+        currentEstMah = -1;
         if (counter != Long.MIN_VALUE && counter > 0) {
             sb.append(String.format(Locale.JAPAN, "充電カウンタ: %.0f mAh\n", counter / 1000.0));
             if (pct > 0) {
-                sb.append(String.format(Locale.JAPAN, "満充電容量の推定: 約 %.0f mAh",
-                        counter / 1000.0 * 100.0 / pct));
+                currentEstMah = counter / 1000.0 * 100.0 / pct;
+                sb.append(String.format(Locale.JAPAN, "満充電容量の推定: 約 %.0f mAh", currentEstMah));
+            } else {
+                sb.append("満充電容量の推定: 残量が取れないため不可");
             }
         } else {
             sb.append("充電カウンタ: 取得不可（この端末では満充電容量を推定できません）");
         }
         phoneView.setText(sb.toString());
+
+        int designMah = Store.prefs(this).getInt("design_mah", 0);
+        currentHealthPct = -1;
+        StringBuilder hb = new StringBuilder();
+        if (currentEstMah <= 0) {
+            hb.append("健康度: 推定不可\n");
+            hb.append("充電カウンタを取得できない端末では、劣化の推定ができません。");
+        } else if (designMah <= 0) {
+            hb.append("健康度: 設計容量を入力してください\n");
+            hb.append(String.format(Locale.JAPAN,
+                    "現在の推定満充電容量は約 %.0f mAh です。設計容量を保存すると健康度（%%）を表示します。",
+                    currentEstMah));
+        } else {
+            currentHealthPct = currentEstMah / designMah * 100.0;
+            hb.append(String.format(Locale.JAPAN, "健康度 約 %.0f%%（%s）\n",
+                    currentHealthPct, healthRank(currentHealthPct)));
+            hb.append(String.format(Locale.JAPAN,
+                    "推定満充電容量 約 %.0f mAh / 設計容量 %d mAh",
+                    currentEstMah, designMah));
+            if (currentHealthPct > 100.0) {
+                hb.append("\n※100%超は推定誤差の可能性があります。設計容量の入力ミスも確認してください。");
+            }
+        }
+        if (pct >= 0 && pct < 50 && currentEstMah > 0) {
+            hb.append("\n※残量が低いときは推定誤差が大きくなります。残量50%以上、できれば高残量で記録してください。");
+        }
+        hb.append("\n※健康度は推定値です。温度・残量表示の丸め・端末の計測精度で数%程度ぶれます。");
+        healthView.setText(hb.toString());
+        historyView.setText(formatHistory());
 
         SharedPreferences p = Store.prefs(this);
         boolean measuring = p.getBoolean("measuring", false);
@@ -228,6 +338,47 @@ public class MainActivity extends Activity {
                 + "定格 %d mAh との比較: 約 %.0f%%",
                 sessions, totalMah, totalWh, estMah, eff, rated,
                 rated > 0 ? estMah / rated * 100.0 : 0));
+    }
+
+    private String healthRank(double healthPct) {
+        if (healthPct > 100.0) return "推定誤差の可能性";
+        if (healthPct >= 90.0) return "良好";
+        if (healthPct >= 80.0) return "やや劣化";
+        return "劣化";
+    }
+
+    private String formatHistory() {
+        String raw = Store.healthHistory(this);
+        if (raw.isEmpty()) {
+            return "まだ記録がありません。「今の推定を記録」か、残量が15ポイント以上増える充電測定の終了で記録されます。";
+        }
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.JAPAN);
+        StringBuilder sb = new StringBuilder();
+        for (String line : raw.split("\n")) {
+            String[] f = line.split("\\|", -1);
+            if (f.length < 6) continue;
+            try {
+                long when = Long.parseLong(f[0]);
+                double est = Double.parseDouble(f[2]);
+                double health = Double.parseDouble(f[3]);
+                double tempC = Double.parseDouble(f[4]);
+                int pct = Integer.parseInt(f[5]);
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(fmt.format(new Date(when))).append("　").append(f[1])
+                        .append(String.format(Locale.JAPAN, "　約 %.0f mAh", est));
+                int designMah = Store.prefs(this).getInt("design_mah", 0);
+                if (health < 0 && designMah > 0) health = est / designMah * 100.0;
+                if (health >= 0) {
+                    sb.append(String.format(Locale.JAPAN, "　健康度 約 %.0f%%", health));
+                } else {
+                    sb.append("　健康度 -");
+                }
+                sb.append(String.format(Locale.JAPAN, "　%.1f℃　残量 %d%%", tempC, pct));
+            } catch (NumberFormatException ignored) {
+                // 壊れた行は表示しない
+            }
+        }
+        return sb.length() == 0 ? "まだ記録がありません。" : sb.toString();
     }
 
     private String statusText(int status, int plugged) {

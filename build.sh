@@ -7,14 +7,14 @@
 #   ANDROID_JAR         android.jar のパス（既定: tools/android-35/android.jar）
 #   KEYSTORE            署名キーストアのパス（既定: ./batterymeter-release.keystore）
 #   KEYSTORE_PASS       キーストア／鍵のパスワード（署名時に必須。リポジトリには書かないこと）
-#   OUT                 出力APKのパス（既定: dist/BatteryMeter-v0.1.0.apk）
+#   OUT                 出力APKのパス（既定: dist/BatteryMeter-v0.2.0.apk）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 ANDROID_JAR="${ANDROID_JAR:-$ROOT/tools/android-35/android.jar}"
 SRC="$ROOT/app/src/main"
 BUILD="$ROOT/build"
-OUT="${OUT:-$ROOT/dist/BatteryMeter-v0.1.0.apk}"
+OUT="${OUT:-$ROOT/dist/BatteryMeter-v0.2.0.apk}"
 KEYSTORE="${KEYSTORE:-$ROOT/batterymeter-release.keystore}"
 KEY_ALIAS="${KEY_ALIAS:-batterymeter}"
 
@@ -52,8 +52,8 @@ aapt2 link \
   -I "$ANDROID_JAR" \
   --manifest "$SRC/AndroidManifest.xml" \
   --java "$BUILD/gen" \
-  --version-code 1 \
-  --version-name 0.1.0 \
+  --version-code 2 \
+  --version-name 0.2.0 \
   "$BUILD"/compiled-res/*.flat
 
 echo "== Javaをコンパイル =="
